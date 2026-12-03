@@ -1,0 +1,19 @@
+# Build artifacts
+/bin/
+*.exe
+*.test
+*.out
+
+# Local Go caches (only if GOCACHE/GOTMPDIR point inside the repo)
+/.gocache/
+/.gotmp/
+/.tmpcheck/
+
+# Logs and user runtime data must never be committed
+*.log
+/logs/
+
+# Editor/OS files
+.DS_Store
+Thumbs.db
+*.swp

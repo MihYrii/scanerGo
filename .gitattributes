@@ -1,0 +1,10 @@
+* text=auto
+
+*.go text eol=lf
+Makefile text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.csv text eol=lf
+*.txt text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf

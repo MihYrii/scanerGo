@@ -1,0 +1,13 @@
+{
+  "id": "gs1-generic",
+  "name": "GS1 DataMatrix (generic)",
+  "kind": "gs1",
+  "version": "1.0",
+  "source": "https://www.gs1.org/standards/barcodes",
+  "ais": [
+    {"ai": "01", "title": "GTIN", "fixed_length": 14, "charset": "digits"},
+    {"ai": "21", "title": "SERIAL", "variable": true, "min_length": 1, "max_length": 20, "charset": "any"},
+    {"ai": "91", "title": "INTERNAL", "variable": true, "min_length": 1, "max_length": 90, "charset": "any"},
+    {"ai": "92", "title": "INTERNAL", "variable": true, "min_length": 1, "max_length": 90, "charset": "any"}
+  ]
+}
