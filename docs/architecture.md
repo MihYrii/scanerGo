@@ -1,32 +1,39 @@
 # Архитектура
 
 ```text
-cmd/eanscanner        — точка входа, signal handling, wiring
-internal/app          — жизненный цикл, TX/Batch, события, валидация
-internal/gui          — Fyne, 4 вкладки, редактор, монитор, настройки
-internal/gui/i18n     — каталоги RU/EN без Fyne
-internal/serial       — PTY, termios, flock, symlink, RX/TX
-internal/barcode      — модель и EAN-валидация
-internal/protocol     — Prefix/AIM/Payload/Suffix/Terminator, HEX/ASCII, WriteAll
-internal/profiles     — AI-парсер, GS1/scanner профили, менеджер
-internal/importer     — TXT/CSV
-internal/storage      — JSON, атомарная запись, Base64
+cmd/eanscanner        — точка входа, signal handling
+internal/app          — жизненный цикл, очередь, отправка, проверка порта
+internal/gui          — одно окно Fyne
+internal/serial       — PTY, termios, flock, ссылки, RX/TX
+internal/protocol     — Classify, Build (AIM/Terminator), ConvertGS, HEX/ASCII
+internal/storage      — config.json, queue.json, атомарная запись
 internal/logger       — slog + ротация
 ```
 
-Поток TX:
+## Поток отправки
 
 ```text
-GUI -> app.SendBarcode -> protocol.Build -> serial.Send -> единственный writer
-     -> PTY master -> клиент
+очередь (строка) -> SendLine:
+  1. убрать \r
+  2. если ConvertGS: [GS]/<GS>/\x1D -> 0x1D
+  3. Classify: EAN / DataMatrix / GS1 DataMatrix
+  4. Build: ]d2 (если GS1 и AIM) + payload + terminator
+  5. serial.Send -> PTY master -> target app (slave)
 ```
 
-Поток RX:
+## Порт
 
-```text
-клиент -> PTY slave -> PTY master -> serial.readLoop -> app.pumpEvents
-       -> GUI monitor + slog
-```
+- `serial` создаёт PTY и публикует две ссылки в runtime-каталоге:
+  `ttyScanner` и `ttyUSB99`.
+- Статическую `/dev/ttyUSB99 -> /run/user/<UID>/eanscanner/ttyUSB99`
+  создаёт пользователь/скрипт от root один раз.
+- Целевая программа сканирует `/dev/ttyUSB*`, выбирает `ttyUSB99`.
+- Эмулятор пишет в master, никогда не открывает slave на запись.
 
-PTY владеет только `serial`; GUI не работает с fd. `protocol` — чистые функции,
-`storage` — единственный владелец файлов конфигурации/данных, `logger` — логов.
+## Очередь
+
+- Одна строка = один код.
+- «Считать» сохраняет текст очереди в `queue.json`.
+- «Сканировать один» — последняя строка.
+- «Сканировать все» — строки сверху вниз (1 → 2 → 3).
+- Задержки отдельные для одиночного скана и пакета.

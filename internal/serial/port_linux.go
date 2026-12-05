@@ -31,6 +31,8 @@ type Port struct {
 	events chan Event
 	sendCh chan sendOp
 
+	portLinkPath string
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -95,22 +97,25 @@ func Open(cfg Config, log *slog.Logger) (*Port, error) {
 	}
 
 	p := &Port{
-		cfg:       cfg,
-		log:       log,
-		master:    master,
-		fd:        int(master.Fd()),
-		slavePath: slavePath,
-		linkPath:  cfg.LinkPath(),
-		lockFile:  lock,
-		events:    make(chan Event, 1024),
-		sendCh:    make(chan sendOp, 64),
+		cfg:          cfg,
+		log:          log,
+		master:       master,
+		fd:           int(master.Fd()),
+		slavePath:    slavePath,
+		linkPath:     cfg.LinkPath(),
+		portLinkPath: cfg.PortLinkPath(),
+		lockFile:     lock,
+		events:       make(chan Event, 1024),
+		sendCh:       make(chan sendOp, 64),
 	}
-	if err := p.replaceLink(); err != nil {
-		_ = master.Close()
-		releaseLock(lock)
-		return nil, err
+	for _, link := range []string{p.linkPath, p.portLinkPath} {
+		if err := p.publishLink(link); err != nil {
+			_ = master.Close()
+			releaseLock(lock)
+			return nil, err
+		}
 	}
-	p.log.Info("pty opened", "slave", slavePath, "link", p.linkPath)
+	p.log.Info("pty opened", "slave", slavePath, "link", p.linkPath, "port_link", p.portLinkPath)
 	return p, nil
 }
 
@@ -137,20 +142,20 @@ func releaseLock(f *os.File) {
 	_ = f.Close()
 }
 
-func (p *Port) replaceLink() error {
-	if fi, err := os.Lstat(p.linkPath); err == nil {
+func (p *Port) publishLink(link string) error {
+	if fi, err := os.Lstat(link); err == nil {
 		if fi.Mode()&os.ModeSymlink == 0 {
-			return fmt.Errorf("serial: %s exists and is not a symlink", p.linkPath)
+			return fmt.Errorf("serial: %s exists and is not a symlink", link)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("serial: inspect link: %w", err)
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", p.linkPath, os.Getpid())
+	tmp := fmt.Sprintf("%s.tmp.%d", link, os.Getpid())
 	_ = os.Remove(tmp)
 	if err := os.Symlink(p.slavePath, tmp); err != nil {
 		return fmt.Errorf("serial: create temp link: %w", err)
 	}
-	if err := os.Rename(tmp, p.linkPath); err != nil {
+	if err := os.Rename(tmp, link); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("serial: publish link: %w", err)
 	}
@@ -158,13 +163,15 @@ func (p *Port) replaceLink() error {
 }
 
 func (p *Port) removeOwnLink() {
-	target, err := os.Readlink(p.linkPath)
-	if err != nil {
-		return
-	}
-	if target == p.slavePath {
-		if err := os.Remove(p.linkPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			p.log.Warn("remove link failed", "link", p.linkPath, "error", err)
+	for _, link := range []string{p.linkPath, p.portLinkPath} {
+		target, err := os.Readlink(link)
+		if err != nil {
+			continue
+		}
+		if target == p.slavePath {
+			if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
+				p.log.Warn("remove link failed", "link", link, "error", err)
+			}
 		}
 	}
 }
@@ -225,6 +232,8 @@ func (p *Port) Start(ctx context.Context) error {
 
 func (p *Port) Events() <-chan Event { return p.events }
 func (p *Port) LinkPath() string     { return p.linkPath }
+func (p *Port) PortLinkPath() string { return p.portLinkPath }
+func (p *Port) PortName() string     { return p.cfg.PortName }
 func (p *Port) SlavePath() string    { return p.slavePath }
 func (p *Port) Config() Config       { return p.cfg }
 

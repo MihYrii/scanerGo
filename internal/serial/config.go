@@ -13,7 +13,8 @@ import (
 // for display/config compatibility; Linux PTY does not reproduce them.
 type Config struct {
 	RuntimeDir   string
-	LinkName     string
+	LinkName     string // stable user link, e.g. ttyScanner
+	PortName     string // link name exposed to the target app, e.g. ttyUSB99
 	Baud         int
 	DataBits     int
 	Parity       string
@@ -27,6 +28,7 @@ func DefaultConfig() Config {
 	return Config{
 		RuntimeDir:   DefaultRuntimeDir(),
 		LinkName:     "ttyScanner",
+		PortName:     "ttyUSB99",
 		Baud:         9600,
 		DataBits:     8,
 		Parity:       "N",
@@ -48,6 +50,9 @@ func (c *Config) Normalize() {
 	}
 	if c.LinkName == "" {
 		c.LinkName = def.LinkName
+	}
+	if c.PortName == "" {
+		c.PortName = def.PortName
 	}
 	if c.Baud == 0 {
 		c.Baud = def.Baud
@@ -72,12 +77,20 @@ func (c *Config) Normalize() {
 	}
 }
 
+func validLinkName(name string) bool {
+	return name != "" && name != "." && name != ".." && filepath.Base(name) == name &&
+		!filepath.IsAbs(name) && name != filepath.Separator
+}
+
 func (c Config) Validate() error {
 	if !filepath.IsAbs(c.RuntimeDir) {
 		return fmt.Errorf("serial: runtime dir must be absolute: %q", c.RuntimeDir)
 	}
-	if filepath.Base(c.LinkName) != c.LinkName || c.LinkName == "." || c.LinkName == ".." {
+	if !validLinkName(c.LinkName) {
 		return fmt.Errorf("serial: invalid link name %q", c.LinkName)
+	}
+	if !validLinkName(c.PortName) {
+		return fmt.Errorf("serial: invalid port name %q", c.PortName)
 	}
 	switch c.Baud {
 	case 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200:
@@ -103,6 +116,6 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func (c Config) LinkPath() string  { return filepath.Join(c.RuntimeDir, c.LinkName) }
-func (c Config) LockPath() string  { return filepath.Join(c.RuntimeDir, "eanscanner.lock") }
-func (c Config) SlaveName() string { return c.LinkName }
+func (c Config) LinkPath() string     { return filepath.Join(c.RuntimeDir, c.LinkName) }
+func (c Config) PortLinkPath() string { return filepath.Join(c.RuntimeDir, c.PortName) }
+func (c Config) LockPath() string     { return filepath.Join(c.RuntimeDir, "eanscanner.lock") }

@@ -13,7 +13,7 @@ test:
 	go test ./internal/...
 
 test-pure:
-	go test ./internal/barcode ./internal/protocol ./internal/storage ./internal/logger ./internal/profiles ./internal/importer ./internal/gui/i18n
+	go test ./internal/protocol ./internal/storage ./internal/logger
 
 test-race:
 	go test -race ./internal/...

@@ -1,15 +1,12 @@
 package storage
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"eanscanner/internal/barcode"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -18,21 +15,21 @@ func TestDefaultConfig(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("default config invalid: %v", err)
 	}
-	if cfg.Serial.Baud != 9600 || cfg.Serial.DataBits != 8 || cfg.Serial.Parity != "N" || cfg.Serial.StopBits != 1 {
-		t.Fatalf("unexpected serial defaults: %+v", cfg.Serial)
-	}
-	if cfg.Language != "ru" || cfg.Validation.Mode != "strict" {
+	if cfg.Terminator != "none" || cfg.PortName != "ttyUSB99" || !cfg.AIM {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
 
-func TestConfigRoundTripBase64(t *testing.T) {
+func TestConfigRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	cfg := DefaultConfig()
-	cfg.Protocol.Prefix = []byte{0x02, 0x00, 0x1d}
-	cfg.Protocol.Suffix = []byte{0xff}
-	cfg.Protocol.Terminator = "crlf"
-	cfg.Language = "en"
+	cfg.Terminator = "crlf"
+	cfg.AIM = false
+	cfg.ConvertGS = true
+	cfg.DelaySingleSec = 3
+	cfg.DelayBatchSec = 5
+	cfg.PortName = "ttyUSB99"
+	cfg.TargetPort = "/dev/ttyUSB99"
 	if err := SaveConfig(dir, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -40,18 +37,26 @@ func TestConfigRoundTripBase64(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got.Protocol.Prefix, cfg.Protocol.Prefix) || !bytes.Equal(got.Protocol.Suffix, cfg.Protocol.Suffix) {
-		t.Fatalf("binary prefix/suffix not preserved: %+v", got.Protocol)
-	}
-	if got.Protocol.Terminator != "crlf" || got.Language != "en" {
+	if got.Terminator != "crlf" || got.AIM || !got.ConvertGS || got.DelaySingleSec != 3 || got.DelayBatchSec != 5 || got.TargetPort != "/dev/ttyUSB99" {
 		t.Fatalf("fields not preserved: %+v", got)
 	}
-	raw, err := os.ReadFile(ConfigPath(dir))
-	if err != nil {
+}
+
+func TestConfigInvalid(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Terminator = "bad"
+	if err := SaveConfig(dir, cfg); err == nil {
+		t.Fatal("SaveConfig accepted invalid terminator")
+	}
+	raw, _ := json.Marshal(cfg)
+	if err := os.WriteFile(ConfigPath(dir), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "AgAd") {
-		t.Fatalf("prefix is not Base64 in JSON: %s", raw)
+	_, err := LoadConfig(dir)
+	var corrupt *CorruptError
+	if !errors.As(err, &corrupt) {
+		t.Fatalf("expected CorruptError, got %v", err)
 	}
 }
 
@@ -68,66 +73,42 @@ func TestCorruptConfigPreserved(t *testing.T) {
 	if !errors.As(err, &corrupt) {
 		t.Fatalf("expected CorruptError, got %v", err)
 	}
-	if cfg.Language != "ru" {
+	if cfg.PortName != "ttyUSB99" {
 		t.Fatalf("defaults not returned: %+v", cfg)
 	}
 	if _, statErr := os.Stat(corrupt.Backup); statErr != nil {
 		t.Fatalf("corrupt file was not preserved: %v", statErr)
 	}
-	if _, statErr := os.Stat(ConfigPath(dir)); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("corrupt original still present: %v", statErr)
-	}
 }
 
-func TestInvalidConfigPreserved(t *testing.T) {
+func TestQueueRoundTripBinary(t *testing.T) {
 	dir := t.TempDir()
-	cfg := DefaultConfig()
-	cfg.Language = "de"
-	if err := SaveConfig(dir, cfg); err == nil {
-		t.Fatal("SaveConfig accepted invalid language")
-	}
-	raw, _ := json.Marshal(cfg)
-	if err := os.WriteFile(ConfigPath(dir), raw, 0o600); err != nil {
+	text := "5901234123457\n010460000000000121ABC\x1d91XYZ\n"
+	if err := SaveQueue(dir, text); err != nil {
 		t.Fatal(err)
 	}
-	_, err := LoadConfig(dir)
-	var corrupt *CorruptError
-	if !errors.As(err, &corrupt) {
-		t.Fatalf("expected CorruptError, got %v", err)
-	}
-}
-
-func TestBarcodesRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	items := []barcode.Barcode{
-		{ID: "1", Name: "binary", Type: barcode.TypeDataMatrix, Payload: []byte{0x00, 0x1d, 0xff}},
-		{ID: "2", Name: "ean", Type: barcode.TypeEAN13, Payload: []byte("5901234123457")},
-	}
-	if err := SaveBarcodes(dir, items); err != nil {
-		t.Fatal(err)
-	}
-	got, err := LoadBarcodes(dir)
+	got, err := LoadQueue(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || !bytes.Equal(got[0].Payload, items[0].Payload) {
-		t.Fatalf("barcodes not preserved: %+v", got)
+	if got != text {
+		t.Fatalf("queue mismatch: %q", got)
 	}
-	raw, _ := os.ReadFile(BarcodesPath(dir))
-	if !strings.Contains(string(raw), "AB3/") {
-		t.Fatalf("payload is not Base64: %s", raw)
+	raw, _ := os.ReadFile(QueuePath(dir))
+	if !strings.Contains(string(raw), `\u001d`) && !strings.Contains(string(raw), "\x1d") {
+		t.Fatalf("0x1D not preserved in JSON: %s", raw)
 	}
 }
 
-func TestCorruptBarcodesPreserved(t *testing.T) {
+func TestCorruptQueuePreserved(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(BarcodesPath(dir), []byte("{"), 0o600); err != nil {
+	if err := os.WriteFile(QueuePath(dir), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := LoadBarcodes(dir)
+	_, err := LoadQueue(dir)
 	var corrupt *CorruptError
 	if !errors.As(err, &corrupt) {
 		t.Fatalf("expected CorruptError, got %v", err)

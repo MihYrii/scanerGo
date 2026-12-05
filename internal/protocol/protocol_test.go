@@ -5,43 +5,50 @@ import (
 	"errors"
 	"io"
 	"testing"
-
-	"eanscanner/internal/barcode"
 )
 
-func TestBuildOrderPrefixAIMPayload(t *testing.T) {
-	payload := []byte("010460000000000121ABC")
-	opts := Options{
-		Prefix:     []byte{0x02},
-		Suffix:     []byte{0x03},
-		Terminator: TermCRLF,
-		AIM:        true,
+func TestClassify(t *testing.T) {
+	cases := []struct {
+		payload []byte
+		want    Kind
+	}{
+		{[]byte("5901234123457"), KindEAN},
+		{[]byte("96385074"), KindEAN},
+		{[]byte("010460000000000121ABC\x1d91XYZ"), KindGS1DataMatrix},
+		{[]byte("]d2010460000000000121ABC"), KindGS1DataMatrix},
+		{[]byte("SOME-DATA-MATRIX"), KindDataMatrix},
 	}
-	got := Build(payload, barcode.TypeGS1DataMatrix, opts)
-	want := append([]byte{0x02}, []byte("]d2")...)
-	want = append(want, payload...)
-	want = append(want, 0x03, '\r', '\n')
-	if !bytes.Equal(got, want) {
-		t.Fatalf("Build() = % X, want % X", got, want)
-	}
-	if !bytes.Equal(payload, []byte("010460000000000121ABC")) {
-		t.Fatal("Build mutated the payload")
+	for _, tc := range cases {
+		if got := Classify(tc.payload); got != tc.want {
+			t.Errorf("Classify(%q) = %v, want %v", tc.payload, got, tc.want)
+		}
 	}
 }
 
-func TestBuildAIMRules(t *testing.T) {
-	opts := Options{AIM: true}
-	if got := Build([]byte("abc"), barcode.TypeDataMatrix, opts); bytes.Contains(got, []byte("]d2")) {
-		t.Fatal("AIM added to plain Data Matrix")
+func TestBuildAIM(t *testing.T) {
+	payload := []byte("010460000000000121ABC\x1d91XYZ")
+	got := Build(payload, KindGS1DataMatrix, Options{AIM: true})
+	if !bytes.HasPrefix(got, []byte("]d2")) {
+		t.Fatalf("AIM not prepended: % X", got)
 	}
-	if got := Build([]byte("abc"), barcode.TypeGS1DataMatrix, Options{}); bytes.Contains(got, []byte("]d2")) {
-		t.Fatal("AIM added while disabled")
+	if !bytes.Equal(got[3:], payload) {
+		t.Fatalf("payload changed: % X", got[3:])
 	}
-	if got := Build([]byte("]d2abc"), barcode.TypeGS1DataMatrix, opts); bytes.Count(got, []byte("]d2")) != 1 {
-		t.Fatalf("payload AIM duplicated: %q", got)
+
+	// no duplicate
+	dup := Build([]byte("]d2abc"), KindGS1DataMatrix, Options{AIM: true})
+	if bytes.Count(dup, []byte("]d2")) != 1 {
+		t.Fatalf("duplicate AIM: % X", dup)
 	}
-	if got := Build([]byte("abc"), barcode.TypeGS1DataMatrix, Options{Prefix: []byte("x]d2"), AIM: true}); bytes.Count(got, []byte("]d2")) != 1 {
-		t.Fatalf("prefix AIM duplicated: %q", got)
+	// plain DataMatrix never gets AIM
+	dm := Build([]byte("abc"), KindDataMatrix, Options{AIM: true})
+	if bytes.Contains(dm, []byte("]d2")) {
+		t.Fatalf("AIM added to plain DM: % X", dm)
+	}
+	// disabled
+	off := Build(payload, KindGS1DataMatrix, Options{AIM: false})
+	if bytes.Contains(off, []byte("]d2")) {
+		t.Fatalf("AIM added while disabled: % X", off)
 	}
 }
 
@@ -53,7 +60,8 @@ func TestTerminators(t *testing.T) {
 		TermCRLF: {0x0d, 0x0a},
 	}
 	for term, want := range cases {
-		if got := Build([]byte("x"), barcode.TypeEAN13, Options{Terminator: term}); !bytes.HasSuffix(got, want) || len(got) != 1+len(want) {
+		got := Build([]byte("x"), KindEAN, Options{Terminator: term})
+		if !bytes.HasSuffix(got, want) || len(got) != 1+len(want) {
 			t.Errorf("%s: got % X, want suffix % X", term, got, want)
 		}
 	}
@@ -62,6 +70,14 @@ func TestTerminators(t *testing.T) {
 	}
 	if _, err := ParseTerminator("nope"); !errors.Is(err, ErrInvalidTerminator) {
 		t.Fatalf("expected ErrInvalidTerminator, got %v", err)
+	}
+}
+
+func TestConvertGS(t *testing.T) {
+	got := ConvertGS([]byte("01[GS]21abc<GS>91xyz\\x1D92q"))
+	want := []byte("01\x1d21abc\x1d91xyz\x1d92q")
+	if !bytes.Equal(got, want) {
+		t.Fatalf("ConvertGS = % X, want % X", got, want)
 	}
 }
 

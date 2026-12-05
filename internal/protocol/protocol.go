@@ -8,8 +8,6 @@ import (
 	"io"
 	"strings"
 	"unicode"
-
-	"eanscanner/internal/barcode"
 )
 
 // Terminator is the configured end-of-scan sequence.
@@ -48,39 +46,75 @@ func (t Terminator) Bytes() []byte {
 	}
 }
 
-// Options controls the wire framing. AIM applies only to GS1 DataMatrix.
+// Kind is a simplified barcode classification. It is not a full type system:
+// the emulator just needs to know whether to prepend the AIM identifier.
+type Kind int
+
+const (
+	KindEAN Kind = iota
+	KindDataMatrix
+	KindGS1DataMatrix
+)
+
+var aimGS1DataMatrix = []byte("]d2")
+
+// Classify guesses the code kind from its bytes.
+func Classify(payload []byte) Kind {
+	if bytes.HasPrefix(payload, aimGS1DataMatrix) {
+		return KindGS1DataMatrix
+	}
+	if (len(payload) == 8 || len(payload) == 13) && allDigits(payload) {
+		return KindEAN
+	}
+	if bytes.Contains(payload, []byte{0x1d}) {
+		return KindGS1DataMatrix
+	}
+	return KindDataMatrix
+}
+
+func allDigits(b []byte) bool {
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// Options controls wire framing. Prefix/Suffix are intentionally omitted in
+// the simplified version; the user pastes ready-to-scan payloads.
 type Options struct {
-	Prefix     []byte
-	Suffix     []byte
 	Terminator Terminator
 	AIM        bool
 }
 
-var aimGS1DataMatrix = []byte("]d2")
-
-// Build returns Prefix + AIM (if enabled and not already present) + Payload +
-// Suffix + Terminator. It never mutates Payload or the option slices.
-func Build(payload []byte, typ barcode.Type, opts Options) []byte {
+// Build returns AIM (if enabled for GS1 DataMatrix and not already present) +
+// Payload + Terminator. It never mutates payload.
+func Build(payload []byte, kind Kind, opts Options) []byte {
 	term := opts.Terminator.Bytes()
-	capacity := len(opts.Prefix) + len(payload) + len(opts.Suffix) + len(term) + len(aimGS1DataMatrix)
+	capacity := len(payload) + len(term) + len(aimGS1DataMatrix)
 	out := make([]byte, 0, capacity)
-	out = append(out, opts.Prefix...)
 
-	if opts.AIM && typ == barcode.TypeGS1DataMatrix &&
-		!bytes.HasSuffix(opts.Prefix, aimGS1DataMatrix) &&
-		!bytes.HasPrefix(payload, aimGS1DataMatrix) {
+	if opts.AIM && kind == KindGS1DataMatrix && !bytes.HasPrefix(payload, aimGS1DataMatrix) {
 		out = append(out, aimGS1DataMatrix...)
 	}
-
 	out = append(out, payload...)
-	out = append(out, opts.Suffix...)
 	out = append(out, term...)
 	return out
 }
 
-// WriteAll writes p completely, handling short writes. It returns the number of
-// bytes written and the first error. A return of (len(p), nil) is the only
-// success condition.
+// ConvertGS replaces textual GS representations with the real byte 0x1D.
+// This is an explicit user action, never applied automatically.
+func ConvertGS(b []byte) []byte {
+	b = bytes.ReplaceAll(b, []byte("[GS]"), []byte{0x1d})
+	b = bytes.ReplaceAll(b, []byte("<GS>"), []byte{0x1d})
+	b = bytes.ReplaceAll(b, []byte(`\x1D`), []byte{0x1d})
+	b = bytes.ReplaceAll(b, []byte(`\x1d`), []byte{0x1d})
+	return b
+}
+
+// WriteAll writes p completely, handling short writes. A return of (len(p), nil)
+// is the only success condition.
 func WriteAll(w io.Writer, p []byte) (int, error) {
 	written := 0
 	for written < len(p) {
@@ -123,8 +157,8 @@ func Hex(b []byte) string {
 // HexCompact formats bytes as lowercase hexadecimal without separators.
 func HexCompact(b []byte) string { return hex.EncodeToString(b) }
 
-// ParseHex accepts hexadecimal pairs, with optional whitespace, ':' and ','
-// separators and optional 0x prefixes.
+// ParseHex accepts hexadecimal pairs, with optional whitespace, ':', ',' and
+// optional 0x prefixes.
 func ParseHex(s string) ([]byte, error) {
 	s = strings.ReplaceAll(s, "0x", "")
 	s = strings.ReplaceAll(s, "0X", "")
@@ -153,8 +187,8 @@ func isHexRune(r rune) bool {
 	return (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
 }
 
-// ASCII renders bytes for the GUI/log: GS is shown as <GS>, CR/LF/TAB as
-// escapes, other non-printable bytes as \xNN. It is display-only.
+// ASCII renders bytes for display: GS is shown as <GS>, CR/LF/TAB as escapes,
+// other non-printable bytes as \xNN.
 func ASCII(b []byte) string {
 	var sb strings.Builder
 	sb.Grow(len(b))

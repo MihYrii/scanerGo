@@ -15,7 +15,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"eanscanner/internal/barcode"
 	"eanscanner/internal/protocol"
 	"eanscanner/internal/serial"
 )
@@ -119,18 +118,16 @@ func TestTXByteExact(t *testing.T) {
 	dm := []byte{0x00, 0x01, 0x1d, 0xff, 'D', 'M'}
 	sendAndCompare(t, p, ctx, client, dm)
 
-	gs1 := protocol.Build([]byte("010460000000000121ABC\x1d91XYZ"), barcode.TypeGS1DataMatrix, protocol.Options{
-		Prefix: []byte{0x02},
-		Suffix: []byte{0x03},
-		AIM:    true,
+	gs1 := protocol.Build([]byte("010460000000000121ABC\x1d91XYZ"), protocol.KindGS1DataMatrix, protocol.Options{
+		AIM: true,
 	})
-	if !bytes.HasPrefix(gs1, []byte{0x02}) || !bytes.Contains(gs1, []byte("]d2")) {
+	if !bytes.HasPrefix(gs1, []byte("]d2")) {
 		t.Fatalf("unexpected GS1 wire: % X", gs1)
 	}
 	sendAndCompare(t, p, ctx, client, gs1)
 
 	for _, term := range []protocol.Terminator{protocol.TermNone, protocol.TermCR, protocol.TermLF, protocol.TermCRLF} {
-		wire := protocol.Build([]byte("term"), barcode.TypeDataMatrix, protocol.Options{Terminator: term})
+		wire := protocol.Build([]byte("term"), protocol.KindDataMatrix, protocol.Options{Terminator: term})
 		sendAndCompare(t, p, ctx, client, wire)
 	}
 }

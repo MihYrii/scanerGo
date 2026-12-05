@@ -1,136 +1,82 @@
 # EANScannerEmu Serial
 
-Эмулятор сканера штрихкодов для Linux Mint: приложение создаёт Linux PTY и
-публикует стабильный путь `/run/user/<UID>/eanscanner/ttyScanner`, через который
-любое приложение может читать и писать как через последовательный порт.
+Эмулятор сканера штрихкодов для Linux Mint. Приложение создаёт виртуальный
+последовательный порт (PTY) и передаёт в него EAN-8/EAN-13 и Data Matrix
+(включая GS1 DataMatrix) как последовательность байтов.
 
-Реализация следует ТЗ v1.1: Go + Fyne, без Docker, без БД и без сетевых сервисов.
+Целевая программа открывает порт и читает байты, как от обычного COM-порта.
 
-## Возможности
+## Схема порта
 
-- EAN-8, EAN-13 (проверка контрольной цифры отключаема).
-- Data Matrix (произвольные байты).
-- GS1 DataMatrix: AI-парсер, `]d2`, GS `0x1D`, Strict/Free-валидация.
-- Prefix → AIM → Payload → Suffix → Terminator.
-- Ввод бинарных байтов в режимах Text и HEX.
-- Ручной и пакетный TX, пауза/продолжение/остановка, прогресс.
-- RX-монитор в ASCII и HEX.
-- Импорт TXT/CSV, экспорт JSON + Base64.
-- JSON-хранилище, атомарная запись, восстановление после повреждения файлов,
-  ротация логов 10 МиБ × 5.
-- Русский и английский интерфейс.
-- Защита от второго экземпляра через `flock`.
-
-Профили товарных групп «Честного ЗНАКа» намеренно не реализуются. Коды ЧЗ
-передаются как GS1 DataMatrix с общими правилами GS1 и выбранным GS1-профилем.
-Профили сканеров и GS1-профили доступны во вкладке Profiles.
-
-## Сборка и запуск (Linux Mint)
-
-Зависимости:
-
-```bash
-sudo apt install gcc libgl1-mesa-dev xorg-dev
-# Wayland (опционально): sudo apt install libwayland-dev libxkbcommon-dev
+```text
+scanerGo (PTY master)  <==>  slave (/dev/pts/N)
+                                  ^
+                                  |
+              /dev/ttyUSB99 (статическая ссылка, root один раз)
+                                  ^
+                                  |
+                     целевая программа (выбирает /dev/ttyUSB99)
 ```
 
-Требуется Go 1.22+ и `CGO_ENABLED=1`.
+`scanerGo` обновляет пользовательскую ссылку:
 
-```bash
-go build -trimpath -o bin/eanscanner ./cmd/eanscanner
-./bin/eanscanner
-# или
-make build
-make run
+```text
+/run/user/<UID>/eanscanner/ttyUSB99 -> /dev/pts/N
 ```
 
-При первой сборке на Linux нужно получить зависимости и сформировать `go.sum`
-(в текущей поставке `go.sum` отсутствует, потому что зависимости не скачивались):
+Одноразовая root-настройка статической ссылки:
 
 ```bash
-go mod download
+sudo ln -s /run/user/$UID/eanscanner/ttyUSB99 /dev/ttyUSB99
+```
+
+Имя ссылки настраивается в конфиге (`port_name`, по умолчанию `ttyUSB99`).
+
+## Сборка (Linux Mint)
+
+```bash
+sudo apt update
+sudo apt install -y build-essential libgl1-mesa-dev xorg-dev
 go mod tidy
+make build
+./bin/eanscanner
 ```
 
-Запуск выполняется от обычного пользователя, root не нужен.
+Запуск — без root.
 
-## Использование PTY
+## Использование
 
-После запуска:
+1. Открой целевой программой порт `/dev/ttyUSB99`.
+2. Вставь коды в очередь: одна строка = один код.
+3. «Считать» — сохранить очередь (без отправки).
+4. «Сканировать один» — отправить последний добавленный код.
+5. «Сканировать все» — отправить коды по порядку 1 → 2 → 3.
+6. Задержки перед одиночным сканом и перед пакетом задаются отдельно.
+
+Порядок передачи: `]d2` (для GS1 DataMatrix, если включено) → payload →
+terminator. Текстовые `[GS]`, `<GS>`, `\x1D` преобразуются в байт `0x1D` только
+при включённой настройке.
+
+## Тесты
 
 ```bash
-ls -l /run/user/$(id -u)/eanscanner/ttyScanner
-# ttyScanner -> /dev/pts/N
+make test-pure          # protocol / storage / logger, без GUI и PTY
+make test               # Linux, с Fyne
+make test-integration   # PTY + независимый клиент
+make test-load          # 1k/10k отправок
 ```
-
-Пример независимого клиента:
-
-```bash
-stty -F /run/user/$(id -u)/eanscanner/ttyScanner raw -echo 9600
-cat /run/user/$(id -u)/eanscanner/ttyScanner | xxd
-```
-
-Важно: PTY — программный последовательный интерфейс, а не физический UART.
-Baud/Data Bits/Parity/Stop Bits/Flow Control сохраняются и отображаются, но
-не воспроизводятся электрически. Termios всегда принудительно переводится в
-raw 8N1, чтобы не искажать байты; программный flow control (XON/XOFF) не
-включается. Фактическая скорость UART не эмулируется.
 
 ## Конфигурация
 
 ```text
 ~/.config/eanscanner-serial/config.json
-~/.config/eanscanner-serial/barcodes.json
-~/.config/eanscanner-serial/profiles/
+~/.config/eanscanner-serial/queue.json
 ~/.config/eanscanner-serial/logs/
 ```
 
-Payload в JSON хранится в Base64 (стандартное кодирование `[]byte`).
-Повреждённый JSON не удаляется: он сохраняется как `*.corrupt-<UTC>`, затем
-создаются настройки по умолчанию.
-
-## Передача
-
-Порядок байтов: Prefix → AIM (только GS1 DataMatrix, `]d2`) → Payload → Suffix →
-Terminator. AIM не добавляется к обычному Data Matrix и не дублируется, если
-Prefix заканчивается на `]d2` или Payload начинается с `]d2`. GS всегда
-передаётся как один байт `0x1D`; в интерфейсе отображается `<GS>`.
-
-Единый writer-goroutine владеет очередью TX. `WriteAll` обрабатывает частичные
-записи; частичная запись/таймаут — это ошибка, а не успех. Успешная запись в
-PTY означает только приём байтов ядром, но не обработку целевым приложением.
-
-## Импорт и экспорт
-
-- TXT: одна запись на строку, UTF-8 BOM только в начале, внутренние байты
-  сохраняются; trim/escape — явные опции.
-- CSV: выбор столбцов Payload/Name, тип на импорт, ошибки по строкам,
-  дубликаты по `(Type, Payload)` пропускаются с отчётом.
-- Экспорт: JSON + Base64; CSV-экспорт не поддерживается, чтобы не терять
-  произвольные байты.
-
-## Тесты
-
-```bash
-make test-pure          # без Fyne/PTY, работает и на Windows
-make test               # на Linux, с Fyne
-make test-race
-make test-integration   # реальный PTY + независимый клиент, тег integration
-make test-load          # 1k/10k отправок, длинные payload, тег load
-```
-
-Integration-тесты требуют Linux и не требуют root. 8-часовой soak —
-отдельный ручной/ночной прогон.
-
-## Ограничения
-
-- Приложение поддерживает только Linux (PTY/termios).
-- Один экземпляр на пользователя: второй запуск завершается сообщением.
-- Нет команд сканера и нет проверки подлинности кодов в ГИС МТ.
-- Нет генерации изображений штрихкодов.
-- Нет профилей товарных групп ЧЗ (решение пользователя).
+Очередь сохраняется без изменений; контрольный байт `0x1D` не теряется.
 
 ## Документация
 
-- [AGENTS.md](AGENTS.md) — правила разработки, этапы, решения.
+- [AGENTS.md](AGENTS.md) — правила разработки и решения.
 - [docs/architecture.md](docs/architecture.md) — архитектура и потоки данных.
